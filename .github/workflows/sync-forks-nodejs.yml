@@ -59,6 +59,7 @@ jobs:
           MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
           FORCE_BLOCKED_SYNC: ${{ github.event.inputs.force_blocked_sync || 'true' }}
+          REQUEST_ATTEMPTS: '7'
         run: node .github/scripts/sync-forks.js
 
       - name: Create or update issue
@@ -78,7 +79,7 @@ jobs:
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
           FORCE_BLOCKED_SYNC: ${{ github.event.inputs.force_blocked_sync || 'true' }}
         with:
-          retries: 3
+          retries: 6
           script: |
             const postForkSyncStatus = require('./.github/scripts/post-fork-sync-status.js');
             await postForkSyncStatus({ github, context });

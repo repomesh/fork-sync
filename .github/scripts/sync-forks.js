@@ -11,7 +11,7 @@ const token = process.env.GITHUB_TOKEN;
 const statusToken = process.env.STATUS_TOKEN;
 const statusRepository = process.env.STATUS_REPOSITORY;
 const requestTimeoutMs = Number(process.env.REQUEST_TIMEOUT_MS || 30000);
-const requestAttempts = Number(process.env.REQUEST_ATTEMPTS || 4);
+const requestAttempts = Number(process.env.REQUEST_ATTEMPTS || 7);
 const requestRetryCapMs = Number(process.env.REQUEST_RETRY_CAP_MS || 60000);
 const syncDelayMs = Number(process.env.SYNC_DELAY_MS || 5000);
 const resultsFile = process.env.SYNC_RESULTS_FILE || path.join(process.env.RUNNER_TEMP || process.cwd(), 'fork-sync-results.json');
@@ -119,6 +119,22 @@ async function readResponse(response) {
   }
 }
 
+function responseErrorMessage(response, text, data) {
+  if (data && typeof data === 'object' && data.message) {
+    return data.message;
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    return response.statusText || 'GitHub service unavailable';
+  }
+
+  const normalized = String(text || response.statusText || 'GitHub API request failed')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return normalized.length > 500 ? `${normalized.slice(0, 497)}...` : normalized;
+}
+
 async function requestGitHub(path, { method = 'GET', body, authToken = token } = {}) {
   const url = `https://api.github.com${path}`;
   const headers = {
@@ -154,7 +170,7 @@ async function requestGitHub(path, { method = 'GET', body, authToken = token } =
         return data;
       }
 
-      const message = data?.message || text || response.statusText;
+      const message = responseErrorMessage(response, text, data);
       throw new GitHubApiError(`HTTP ${response.status}: ${message}`, {
         status: response.status,
         headers: response.headers,
