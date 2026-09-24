@@ -3,6 +3,8 @@ name: Sync All Forked Repos (Node.js)
 "on":
   schedule:
     - cron: '17 */2 * * *'
+  repository_dispatch:
+    types: [sync-forks]
   workflow_dispatch:
     inputs:
       max_repos:
@@ -24,7 +26,7 @@ name: Sync All Forked Repos (Node.js)
       force_blocked_sync:
         description: 'Reset fork branches to upstream when automatic sync is blocked'
         required: false
-        default: 'true'
+        default: 'false'
 
 concurrency:
   group: sync-forks-${{ github.repository }}
@@ -34,22 +36,37 @@ jobs:
   sync-forks:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    env:
+      FORK_SYNC_APP_ID: ${{ secrets.FORK_SYNC_APP_ID }}
+      FORK_SYNC_APP_PRIVATE_KEY: ${{ secrets.FORK_SYNC_APP_PRIVATE_KEY }}
     permissions:
       contents: read
       issues: write
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up default Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           package-manager-cache: false
+
+      - name: Test sync scripts
+        run: node --test .github/scripts/*.test.js
+
+      - name: Generate GitHub App token
+        id: app-token
+        if: ${{ env.FORK_SYNC_APP_ID != '' && env.FORK_SYNC_APP_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ env.FORK_SYNC_APP_ID }}
+          private-key: ${{ env.FORK_SYNC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
 
       - name: Sync forked repositories
         id: sync
         env:
-          GITHUB_TOKEN: ${{ secrets.FORK_SYNC_PAT }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.FORK_SYNC_PAT }}
           STATUS_TOKEN: ${{ github.token }}
           STATUS_REPOSITORY: ${{ github.repository }}
           ORG_NAME: ${{ github.repository_owner }}
@@ -58,13 +75,13 @@ jobs:
           SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '5000' }}
           MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
-          FORCE_BLOCKED_SYNC: ${{ github.event.inputs.force_blocked_sync || 'true' }}
+          FORCE_BLOCKED_SYNC: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_blocked_sync || 'false' }}
           REQUEST_ATTEMPTS: '7'
         run: node .github/scripts/sync-forks.js
 
       - name: Create or update issue
         if: ${{ always() }}
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           TOTAL: ${{ steps.sync.outputs.total || '0' }}
           SUCCESS: ${{ steps.sync.outputs.success || '0' }}
@@ -77,7 +94,7 @@ jobs:
           SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '5000' }}
           MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
-          FORCE_BLOCKED_SYNC: ${{ github.event.inputs.force_blocked_sync || 'true' }}
+          FORCE_BLOCKED_SYNC: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_blocked_sync || 'false' }}
         with:
           retries: 6
           script: |

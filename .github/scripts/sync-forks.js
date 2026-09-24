@@ -754,7 +754,7 @@ async function main() {
   console.log(`Successfully synced ${successCount}/${attemptedSyncs} attempted repositories; blocked ${blockedCount}; failed ${failedCount}; skipped ${skippedCount}`);
 }
 
-main().catch(error => {
+function handleFatalError(error) {
   const message = error.message || String(error);
   const detail = error.stack || message;
   console.error('Fatal error:', detail);
@@ -773,4 +773,20 @@ main().catch(error => {
     blockedCount: 0,
     skippedCount: 0
   });
-});
+}
+
+if (require.main === module) {
+  main().catch(handleFatalError);
+}
+
+module.exports = {
+  GitHubApiError,
+  handleFatalError,
+  main,
+  parseBoolean,
+  parseNonNegativeNumber,
+  parsePositiveInteger,
+  requestGitHub,
+  responseErrorMessage,
+  shouldRetry
+};
