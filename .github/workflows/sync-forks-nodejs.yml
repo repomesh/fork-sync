@@ -26,7 +26,7 @@ name: Sync All Forked Repos (Node.js)
       api_read_requests_per_minute:
         description: 'Maximum API reads per minute per token (up to 900)'
         required: false
-        default: '120'
+        default: '300'
       api_write_requests_per_minute:
         description: 'Maximum API writes per minute per token (up to 80)'
         required: false
@@ -95,7 +95,7 @@ jobs:
           SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '1000' }}
           SYNC_CONCURRENCY: ${{ github.event.inputs.sync_concurrency || '3' }}
           METADATA_CONCURRENCY: ${{ github.event.inputs.metadata_concurrency || '5' }}
-          API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '120' }}
+          API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '300' }}
           API_WRITE_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_write_requests_per_minute || '60' }}
           API_WRITE_REQUESTS_PER_HOUR: ${{ github.event.inputs.api_write_requests_per_hour || '400' }}
           MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
@@ -119,7 +119,7 @@ jobs:
           SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '1000' }}
           SYNC_CONCURRENCY: ${{ github.event.inputs.sync_concurrency || '3' }}
           METADATA_CONCURRENCY: ${{ github.event.inputs.metadata_concurrency || '5' }}
-          API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '120' }}
+          API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '300' }}
           API_WRITE_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_write_requests_per_minute || '60' }}
           API_WRITE_REQUESTS_PER_HOUR: ${{ github.event.inputs.api_write_requests_per_hour || '400' }}
           MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}

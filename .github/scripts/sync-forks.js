@@ -16,7 +16,7 @@ const requestRetryCapMs = Number(process.env.REQUEST_RETRY_CAP_MS || 60000);
 const syncDelayMs = parseNonNegativeNumber(process.env.SYNC_DELAY_MS, 1000);
 const syncConcurrency = parseCappedPositiveInteger(process.env.SYNC_CONCURRENCY, 3, 100);
 const metadataConcurrency = parseCappedPositiveInteger(process.env.METADATA_CONCURRENCY, 5, 100);
-const apiReadRequestsPerMinute = parseCappedPositiveInteger(process.env.API_READ_REQUESTS_PER_MINUTE, 120, 900);
+const apiReadRequestsPerMinute = parseCappedPositiveInteger(process.env.API_READ_REQUESTS_PER_MINUTE, 300, 900);
 const apiWriteRequestsPerMinute = parseCappedPositiveInteger(process.env.API_WRITE_REQUESTS_PER_MINUTE, 60, 80);
 const apiWriteRequestsPerHour = parseCappedPositiveInteger(process.env.API_WRITE_REQUESTS_PER_HOUR, 400, 500);
 const apiMinRemaining = parseNonNegativeNumber(process.env.API_MIN_REMAINING, 100);
@@ -114,6 +114,7 @@ function createApiBudget({
   readPerMinute = apiReadRequestsPerMinute,
   writePerMinute = apiWriteRequestsPerMinute,
   writePerHour = apiWriteRequestsPerHour,
+  totalPerMinute = 900,
   minRemaining = apiMinRemaining,
   now = Date.now,
   wait = delay
@@ -121,6 +122,7 @@ function createApiBudget({
   const readStarts = [];
   const writeMinuteStarts = [];
   const writeHourStarts = [];
+  const totalStarts = [];
   let resetAt = null;
   let remaining = null;
   let pausedUntil = 0;
@@ -165,9 +167,12 @@ function createApiBudget({
   }
 
   async function waitForRequest(method) {
-    const limits = ['GET', 'HEAD'].includes(method)
-      ? [[readStarts, 60000, readPerMinute]]
-      : [[writeMinuteStarts, 60000, writePerMinute], [writeHourStarts, 3600000, writePerHour]];
+    const limits = [[totalStarts, 60000, totalPerMinute]];
+    if (['GET', 'HEAD'].includes(method)) {
+      limits.push([readStarts, 60000, readPerMinute]);
+    } else {
+      limits.push([writeMinuteStarts, 60000, writePerMinute], [writeHourStarts, 3600000, writePerHour]);
+    }
 
     while (true) {
       const current = now();
@@ -537,6 +542,22 @@ function cacheFreshMetadata(cache, metadata) {
   }
 }
 
+function repoFromState(repo, syncState) {
+  const entry = repoState(syncState, repo.nameWithOwner);
+  const upstreamName = knownUpstreamName(repo, syncState);
+  const parent = entry.parent || '';
+  return {
+    ...repo,
+    upstreamName,
+    upstreamDefaultBranch: repo.upstreamDefaultBranch || entry.upstreamDefaultBranch || '',
+    upstreamUrl: upstreamName && (!parent || (upstreamNameFromUrl(parent) && upstreamNameFromUrl(parent).toLowerCase() !== upstreamName.toLowerCase()))
+      ? `https://github.com/${upstreamName}`
+      : parent || repo.sourceUrl,
+    upstreamPushedAt: entry.upstreamPushedAt || entry.lastSuccessfulUpstreamPushedAt || null,
+    upstreamCheckedAt: entry.upstreamCheckedAt || null
+  };
+}
+
 async function withUpstreamMetadata(repo, cache = new Map(), pending = new Map()) {
   const key = upstreamCacheKey(repo.upstreamName);
   if (key && cache.has(key)) {
@@ -573,7 +594,7 @@ async function fetchUpstreamMetadata(owner, repoName, repo) {
     return {
       upstreamName: upstream?.full_name || repo.upstreamName || '',
       upstreamDefaultBranch: upstream?.default_branch || repo.upstreamDefaultBranch || repo.defaultBranch,
-      upstreamUrl: upstream?.html_url || repo.sourceUrl,
+      upstreamUrl: upstream?.html_url || repo.upstreamUrl || repo.sourceUrl,
       upstreamPushedAt: upstream?.pushed_at || upstream?.updated_at || null,
       upstreamCheckedAt: new Date().toISOString(),
       upstreamMetadataSource: 'fresh'
@@ -583,7 +604,7 @@ async function fetchUpstreamMetadata(owner, repoName, repo) {
     return {
       upstreamName: repo.upstreamName || '',
       upstreamDefaultBranch: repo.upstreamDefaultBranch || repo.defaultBranch,
-      upstreamUrl: repo.sourceUrl,
+      upstreamUrl: repo.upstreamUrl || repo.sourceUrl,
       upstreamPushedAt: null,
       upstreamCheckedAt: new Date().toISOString(),
       upstreamMetadataSource: 'error',
@@ -797,10 +818,7 @@ async function getAllForks(owner) {
   return allRepos;
 }
 
-async function prepareRepos(repos, syncState, now, concurrency = metadataConcurrency) {
-  const cache = upstreamMetadataCache(syncState, now);
-  const pending = new Map();
-
+async function prepareRepos(repos, syncState, now, concurrency = metadataConcurrency, cache = upstreamMetadataCache(syncState, now), pending = new Map()) {
   return mapWithConcurrency(repos, concurrency, async repo => {
     const upstreamName = knownUpstreamName(repo, syncState);
     const knownRepo = { ...repo, upstreamName };
@@ -815,6 +833,54 @@ async function prepareRepos(repos, syncState, now, concurrency = metadataConcurr
     const blockedSkipped = !upstreamSkipped && blockedSyncRetryReason(enriched, syncState, now);
     return { repo: enriched, skipped: upstreamSkipped || blockedSkipped || null };
   });
+}
+
+async function selectRepos(repos, syncState, now, limit = maxReposPerRun, concurrency = metadataConcurrency) {
+  const cache = upstreamMetadataCache(syncState, now);
+  const pending = new Map();
+  const skipped = [];
+  const eligible = [];
+  const deferred = [];
+  const candidates = [];
+
+  for (const repo of repos) {
+    const known = repoFromState(repo, syncState);
+    const cached = upstreamMetadataFromState(known, syncState, now, cache);
+    const candidate = cached || known;
+    const reason = skipReason(repo) || recentlySyncedReason(repo, syncState, now)
+      || (cached && upstreamAwareSkipReason(cached, syncState, now))
+      || (cached && blockedSyncRetryReason(cached, syncState, now));
+    if (reason) {
+      skipped.push({ repo: candidate, skipped: reason });
+    } else {
+      candidates.push(candidate);
+    }
+  }
+
+  candidates.sort(byOldestSuccessfulSync(syncState, now));
+  const chunkSize = Math.max(1, Math.min(concurrency, Math.max(2, limit), candidates.length));
+  for (let offset = 0; offset < candidates.length && eligible.length < limit; offset += chunkSize) {
+    const chunk = candidates.slice(offset, offset + chunkSize);
+    const prepared = await prepareRepos(chunk, syncState, now, concurrency, cache, pending);
+    for (const result of prepared) {
+      if (result.skipped) {
+        skipped.push(result);
+      } else if (eligible.length < limit) {
+        eligible.push(result.repo);
+      } else {
+        deferred.push(result.repo);
+      }
+    }
+  }
+
+  const examined = new Set([...eligible, ...deferred, ...skipped.map(result => result.repo)].map(repo => repo.nameWithOwner));
+  for (const repo of candidates) {
+    if (!examined.has(repo.nameWithOwner)) {
+      deferred.push(repo);
+    }
+  }
+
+  return { skipped, eligible, deferred };
 }
 
 async function syncRepositories(repos, { concurrency = syncConcurrency, delayMs = syncDelayMs, sync = syncRepo, now = Date.now, wait = delay } = {}) {
@@ -967,24 +1033,14 @@ async function main() {
   let failedCount = 0;
   let blockedCount = 0;
   let skippedCount = 0;
-  const eligibleRepos = [];
   const now = Date.now();
-  const preparedRepos = await prepareRepos(forkedRepos, syncState, now);
+  const { skipped, eligible: eligibleRepos, deferred: deferredRepos } = await selectRepos(forkedRepos, syncState, now);
 
-  for (const { repo, skipped } of preparedRepos) {
-    if (skipped) {
-      skippedCount++;
-      console.log(`SKIPPED ${repo.nameWithOwner} (${skipped})`);
-      addSkippedResult(results, repo, skipped);
-      continue;
-    }
-
-    eligibleRepos.push(repo);
+  for (const { repo, skipped: reason } of skipped) {
+    skippedCount++;
+    console.log(`SKIPPED ${repo.nameWithOwner} (${reason})`);
+    addSkippedResult(results, repo, reason);
   }
-
-  eligibleRepos.sort(byOldestSuccessfulSync(syncState, now));
-  const reposToSync = eligibleRepos.slice(0, maxReposPerRun);
-  const deferredRepos = eligibleRepos.slice(maxReposPerRun);
 
   for (const repo of deferredRepos) {
     const skipped = `Skipped - batch limit reached (max ${maxReposPerRun} per run)`;
@@ -993,9 +1049,9 @@ async function main() {
     addSkippedResult(results, repo, skipped);
   }
 
-  console.log(`Selected ${reposToSync.length}/${eligibleRepos.length} eligible repositories for this run`);
+  console.log(`Selected ${eligibleRepos.length} repositories for this run; deferred ${deferredRepos.length} after the batch limit`);
 
-  const synced = await syncRepositories(reposToSync);
+  const synced = await syncRepositories(eligibleRepos);
   for (const result of synced) {
     if (result.status === 'success') {
       successCount++;
@@ -1009,7 +1065,7 @@ async function main() {
   }
 
   writeOutputs({ results, total: forkedRepos.length, successCount, failedCount, blockedCount, skippedCount });
-  console.log(`Successfully synced ${successCount}/${reposToSync.length} attempted repositories; blocked ${blockedCount}; failed ${failedCount}; skipped ${skippedCount}`);
+  console.log(`Successfully synced ${successCount}/${eligibleRepos.length} attempted repositories; blocked ${blockedCount}; failed ${failedCount}; skipped ${skippedCount}`);
 }
 
 function handleFatalError(error) {
@@ -1052,6 +1108,7 @@ module.exports = {
   prepareRepos,
   requestGitHub,
   responseErrorMessage,
+  selectRepos,
   shouldRetry,
   syncRepositories
 };

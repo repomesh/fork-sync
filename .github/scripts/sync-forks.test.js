@@ -19,6 +19,7 @@ const {
   prepareRepos,
   requestGitHub,
   responseErrorMessage,
+  selectRepos,
   syncRepositories
 } = require('./sync-forks.js');
 const { mergeSyncState } = require('./post-fork-sync-status.js');
@@ -215,6 +216,13 @@ test('pauses a token with exhausted primary quota and no reset header, without a
   assert.equal(clock.now(), 60000);
 });
 
+test('enforces a combined API cap across reads and writes', async () => {
+  const clock = fakeClock();
+  const budget = createApiBudget({ readPerMinute: 10, writePerMinute: 10, writePerHour: 10, totalPerMinute: 2, ...clock });
+  await Promise.all([budget.waitForRequest('GET'), budget.waitForRequest('POST'), budget.waitForRequest('GET')]);
+  assert.equal(clock.now(), 60000);
+});
+
 test('retries secondary 403s and honors Retry-After without retrying ordinary forbidden responses', async () => {
   const originalFetch = global.fetch;
   let calls = 0;
@@ -310,6 +318,67 @@ test('coalesces concurrent upstream requests for known forks and retries a faile
     assert.equal(failed[0].repo.upstreamMetadataSource, 'error');
     assert.equal(failed[1].repo.upstreamMetadataSource, 'fresh');
     assert.deepEqual(calls.slice(1), ['/repos/forks/bad', '/repos/forks/retry']);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('fetches only bounded lookahead and retains state for deferred forks', async () => {
+  const originalFetch = global.fetch;
+  const calls = [];
+  const now = Date.now();
+  const checked = new Date(now - 2 * 86400000).toISOString();
+  const pushed = new Date(now - 3 * 86400000).toISOString();
+  const repositories = [repo('first'), repo('second'), repo('third'), repo('fourth'), repo('fifth')];
+  const state = { repos: {
+    'forks/first': { upstream: 'upstream/first', upstreamPushedAt: pushed, upstreamCheckedAt: checked, lastAttemptedSync: new Date(now - 5 * 86400000).toISOString(), lastSuccessfulSync: new Date(now - 25 * 3600000).toISOString() },
+    'forks/second': { lastAttemptedSync: new Date(now - 4 * 86400000).toISOString() },
+    'forks/third': { upstream: 'upstream/third', upstreamPushedAt: pushed, upstreamCheckedAt: checked, lastAttemptedSync: new Date(now - 3 * 86400000).toISOString() },
+    'forks/fourth': { lastAttemptedSync: new Date(now - 2 * 86400000).toISOString() },
+    'forks/fifth': { lastAttemptedSync: new Date(now - 86400000).toISOString() }
+  } };
+  global.fetch = async url => {
+    const pathname = new URL(url).pathname;
+    calls.push(pathname);
+    return apiResponse({ parent: { full_name: `upstream/${pathname.split('/').at(-1)}`, default_branch: 'trunk', pushed_at: new Date(now).toISOString() } });
+  };
+
+  try {
+    const selected = await selectRepos(repositories, state, now, 1, 2);
+    assert.deepEqual(selected.eligible.map(item => item.name), ['first']);
+    assert.deepEqual(selected.deferred.map(item => item.name), ['second', 'third', 'fourth', 'fifth']);
+    assert.deepEqual(calls, ['/repos/forks/first', '/repos/forks/second']);
+    assert.equal(selected.deferred[1].upstreamName, 'upstream/third');
+    assert.equal(selected.deferred[1].upstreamPushedAt, pushed);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('skips known unchanged forks without fetching and continues until the batch is filled', async () => {
+  const originalFetch = global.fetch;
+  const calls = [];
+  const now = Date.now();
+  const checked = new Date(now).toISOString();
+  const pushed = new Date(now - 2 * 86400000).toISOString();
+  const repositories = [repo('unchanged'), repo('needed'), repo('z-deferred')];
+  const state = { repos: {
+    'forks/unchanged': {
+      upstream: 'upstream/unchanged', upstreamPushedAt: pushed, upstreamCheckedAt: checked,
+      lastSuccessfulSync: new Date(now - 86400000).toISOString()
+    }
+  } };
+  global.fetch = async url => {
+    calls.push(new URL(url).pathname);
+    return apiResponse({ parent: { full_name: 'upstream/new', pushed_at: new Date(now).toISOString() } });
+  };
+
+  try {
+    const selected = await selectRepos(repositories, state, now, 1, 1);
+    assert.deepEqual(selected.skipped.map(item => item.repo.name), ['unchanged']);
+    assert.deepEqual(selected.eligible.map(item => item.name), ['needed']);
+    assert.deepEqual(selected.deferred.map(item => item.name), ['z-deferred']);
+    assert.deepEqual(calls, ['/repos/forks/needed']);
   } finally {
     global.fetch = originalFetch;
   }

@@ -35,19 +35,22 @@ repositories in flight, with starts spaced at least one second apart by
 default. Manual runs can set `metadata_concurrency`, `sync_concurrency` and
 `sync_delay_ms`; use a zero delay to disable start pacing. The default batch
 still processes at most 50 repositories. Concurrency overrides are capped at
-100 to stay below GitHub's concurrent-request limit.
+100 to stay below GitHub's concurrent-request limit. Metadata is fetched only
+for the next candidates and a bounded lookahead; deferred forks retain their
+previous state without requiring another API call.
 
-API limits are enforced per token, separately for reads and writes: 120 reads
+API limits are enforced per token, separately for reads and writes: 300 reads
 per minute, 60 writes per minute and 400 writes per hour by default. Manual
 runs can lower these with `api_read_requests_per_minute`,
 `api_write_requests_per_minute` and `api_write_requests_per_hour`. The
 workflow caps overrides at GitHub's 900 reads/minute, 80 writes/minute and
-500 writes/hour secondary limits; these budgets are shared by metadata lookups,
-syncs and forced resets. The script also reserves 100 primary quota requests by
-default (`API_MIN_REMAINING` can override this when running it directly) and
-pauses at the reported reset time when the remaining quota reaches that
-threshold. GitHub `Retry-After` responses pause subsequent requests for the same
-token as well.
+500 writes/hour secondary limits, with a combined cap of 900 requests per
+minute; these budgets are shared by metadata lookups, syncs and forced resets.
+The script also reserves 100 primary quota requests by default
+(`API_MIN_REMAINING` can override this when running it directly) and pauses at
+the reported reset time when the remaining quota reaches that threshold.
+GitHub `Retry-After` responses pause subsequent requests for the same token as
+well.
 
 Repositories are selected by their oldest recorded sync attempt, so new or
 untried repositories take priority and repeated failures do not starve other
