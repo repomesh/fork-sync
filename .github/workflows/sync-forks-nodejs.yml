@@ -12,9 +12,29 @@ name: Sync All Forked Repos (Node.js)
         required: false
         default: '50'
       sync_delay_ms:
-        description: 'Milliseconds to wait between repository sync attempts'
+        description: 'Minimum milliseconds between sync start times (0 disables pacing)'
         required: false
-        default: '5000'
+        default: '1000'
+      sync_concurrency:
+        description: 'Maximum concurrent repository syncs'
+        required: false
+        default: '3'
+      metadata_concurrency:
+        description: 'Maximum concurrent upstream metadata requests'
+        required: false
+        default: '5'
+      api_read_requests_per_minute:
+        description: 'Maximum API reads per minute per token (up to 900)'
+        required: false
+        default: '120'
+      api_write_requests_per_minute:
+        description: 'Maximum API writes per minute per token (up to 80)'
+        required: false
+        default: '60'
+      api_write_requests_per_hour:
+        description: 'Maximum API writes per hour per token (up to 500)'
+        required: false
+        default: '400'
       min_sync_age_hours:
         description: 'Skip repositories successfully synced within this many hours'
         required: false
@@ -72,7 +92,12 @@ jobs:
           ORG_NAME: ${{ github.repository_owner }}
           SYNC_RESULTS_FILE: ${{ runner.temp }}/fork-sync-results.json
           MAX_REPOS_PER_RUN: ${{ github.event.inputs.max_repos || '50' }}
-          SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '5000' }}
+          SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '1000' }}
+          SYNC_CONCURRENCY: ${{ github.event.inputs.sync_concurrency || '3' }}
+          METADATA_CONCURRENCY: ${{ github.event.inputs.metadata_concurrency || '5' }}
+          API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '120' }}
+          API_WRITE_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_write_requests_per_minute || '60' }}
+          API_WRITE_REQUESTS_PER_HOUR: ${{ github.event.inputs.api_write_requests_per_hour || '400' }}
           MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
           FORCE_BLOCKED_SYNC: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_blocked_sync || 'false' }}
@@ -91,7 +116,12 @@ jobs:
           SUMMARY_FILE: ${{ runner.temp }}/fork-sync-results.json
           SYNC_RESULT: ${{ steps.sync.outputs.failed != '0' && 'failure' || steps.sync.outcome }}
           MAX_REPOS_PER_RUN: ${{ github.event.inputs.max_repos || '50' }}
-          SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '5000' }}
+          SYNC_DELAY_MS: ${{ github.event.inputs.sync_delay_ms || '1000' }}
+          SYNC_CONCURRENCY: ${{ github.event.inputs.sync_concurrency || '3' }}
+          METADATA_CONCURRENCY: ${{ github.event.inputs.metadata_concurrency || '5' }}
+          API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '120' }}
+          API_WRITE_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_write_requests_per_minute || '60' }}
+          API_WRITE_REQUESTS_PER_HOUR: ${{ github.event.inputs.api_write_requests_per_hour || '400' }}
           MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
           FORCE_BLOCKED_SYNC: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_blocked_sync || 'false' }}

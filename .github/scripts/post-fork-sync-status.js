@@ -67,11 +67,18 @@ function mergeSyncState(previousState, summary) {
     entry.lastStatus = result.status;
     entry.lastMessage = oneLine(result.message, 1000);
     entry.branch = result.branch || '';
-    entry.parent = result.parent || '';
+    entry.parent = entry.parent || '';
+    if (result.parent && result.parent.toLowerCase() !== `https://github.com/${result.repo}`.toLowerCase()) {
+      entry.parent = result.parent;
+    }
     entry.upstream = result.upstream || entry.upstream || '';
     entry.upstreamDefaultBranch = result.upstreamDefaultBranch || entry.upstreamDefaultBranch || result.branch || '';
     entry.upstreamPushedAt = result.upstreamPushedAt || entry.upstreamPushedAt || null;
     entry.upstreamCheckedAt = result.upstreamCheckedAt || entry.upstreamCheckedAt || null;
+
+    if (['success', 'failed', 'blocked'].includes(result.status)) {
+      entry.lastAttemptedSync = now;
+    }
 
     if (result.status === 'success') {
       entry.lastSuccessfulSync = now;
@@ -201,7 +208,10 @@ module.exports = async function postForkSyncStatus({ github, context }) {
   body += `**Trigger:** ${process.env.GITHUB_EVENT_NAME === 'schedule' ? 'Scheduled' : 'Manual'}\n`;
   body += `**Workflow result:** ${syncResult}\n\n`;
   body += `**Batch size:** ${process.env.MAX_REPOS_PER_RUN || '50'}\n`;
-  body += `**Sync delay:** ${process.env.SYNC_DELAY_MS || '5000'}ms\n`;
+  body += `**Sync delay:** ${process.env.SYNC_DELAY_MS || '1000'}ms\n`;
+  body += `**Sync concurrency:** ${process.env.SYNC_CONCURRENCY || '3'}\n`;
+  body += `**Metadata concurrency:** ${process.env.METADATA_CONCURRENCY || '5'}\n`;
+  body += `**API limits:** ${process.env.API_READ_REQUESTS_PER_MINUTE || '120'} reads/min; ${process.env.API_WRITE_REQUESTS_PER_MINUTE || '60'} writes/min; ${process.env.API_WRITE_REQUESTS_PER_HOUR || '400'} writes/h; ${process.env.API_MIN_REMAINING || '100'} reserved\n`;
   body += `**Recent sync window:** ${process.env.MIN_SYNC_AGE_HOURS || '24'}h\n\n`;
   body += `**Blocked retry window:** ${process.env.BLOCKED_RETRY_HOURS || '168'}h\n\n`;
   body += `**Force blocked sync:** ${process.env.FORCE_BLOCKED_SYNC || 'true'}\n\n`;
@@ -277,3 +287,5 @@ module.exports = async function postForkSyncStatus({ github, context }) {
   });
   console.log(`Created issue #${issue.data.number}`);
 };
+
+module.exports.mergeSyncState = mergeSyncState;
