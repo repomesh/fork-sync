@@ -17,10 +17,13 @@ const {
   parseNonNegativeNumber,
   parsePositiveInteger,
   prepareRepos,
+  recentlySyncedReason,
   requestGitHub,
   responseErrorMessage,
   selectRepos,
-  syncRepositories
+  syncRepo,
+  syncRepositories,
+  upstreamAwareSkipReason
 } = require('./sync-forks.js');
 const { mergeSyncState } = require('./post-fork-sync-status.js');
 
@@ -249,6 +252,57 @@ test('retries secondary 403s and honors Retry-After without retrying ordinary fo
   assert.equal(require('./sync-forks.js').shouldRetry(secondary), true);
 });
 
+test('force-resets confirmed conflicts but leaves generic validation errors and opt-outs alone', async () => {
+  const originalFetch = global.fetch;
+  let response = { status: 409, message: 'Merge conflict' };
+  const calls = [];
+  global.fetch = async (url, options) => {
+    const pathname = new URL(url).pathname;
+    calls.push({ pathname, method: options.method, body: options.body && JSON.parse(options.body) });
+    if (pathname.endsWith('/merge-upstream')) {
+      return new Response(JSON.stringify(response), { status: response.status, headers: { 'content-type': 'application/json' } });
+    }
+    if (pathname.endsWith('/branches/trunk')) {
+      return apiResponse({ commit: { sha: 'upstream-sha' } });
+    }
+    return apiResponse({});
+  };
+
+  try {
+    const reset = await syncRepo('forks/mirror', 'main', 'upstream/source', 'trunk', true);
+    assert.equal(reset.status, 'success');
+    assert.deepEqual(calls.map(call => call.pathname), [
+      '/repos/forks/mirror/merge-upstream',
+      '/repos/upstream/source/branches/trunk',
+      '/repos/forks/mirror/git/refs/heads/main'
+    ]);
+    assert.deepEqual(calls[2], {
+      pathname: '/repos/forks/mirror/git/refs/heads/main',
+      method: 'PATCH',
+      body: { sha: 'upstream-sha', force: true }
+    });
+
+    calls.length = 0;
+    const optOut = await syncRepo('forks/mirror', 'main', 'upstream/source', 'trunk', false);
+    assert.equal(optOut.status, 'blocked');
+    assert.equal(calls.length, 1);
+
+    calls.length = 0;
+    response = { status: 422, message: 'Validation Failed' };
+    const invalid = await syncRepo('forks/mirror', 'main', 'upstream/source', 'trunk', true);
+    assert.equal(invalid.status, 'blocked');
+    assert.equal(calls.length, 1);
+
+    calls.length = 0;
+    response = { status: 422, message: 'Validation Failed', errors: [{ message: 'Branches have no common ancestor' }] };
+    const divergent = await syncRepo('forks/mirror', 'main', 'upstream/source', 'trunk', true);
+    assert.equal(divergent.status, 'success');
+    assert.equal(calls.length, 3);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test('reuses fresh shared upstream metadata and skips API calls for recent or archived forks', async () => {
   const originalFetch = global.fetch;
   const calls = [];
@@ -263,7 +317,7 @@ test('reuses fresh shared upstream metadata and skips API calls for recent or ar
   try {
     const state = { repos: {
       'forks/cached': { upstream: 'upstream/shared', parent: 'https://github.com/upstream/shared', upstreamDefaultBranch: 'trunk', upstreamPushedAt: pushed, upstreamCheckedAt: checked },
-      'forks/recent': { lastSuccessfulSync: checked }
+      'forks/recent': { upstream: 'upstream/shared', parent: 'https://github.com/upstream/shared', upstreamPushedAt: pushed, upstreamCheckedAt: checked, lastSuccessfulSync: checked }
     } };
     const prepared = await prepareRepos([
       { ...repo('archived'), archived: true },
@@ -274,11 +328,49 @@ test('reuses fresh shared upstream metadata and skips API calls for recent or ar
     ], state, now, 2);
 
     assert.match(prepared[0].skipped, /archived/);
-    assert.match(prepared[1].skipped, /successfully synced/);
+    assert.match(prepared[1].skipped, /upstream has not changed/);
     assert.equal(prepared[2].repo.upstreamMetadataSource, 'cached');
     assert.equal(prepared[3].repo.upstreamMetadataSource, 'cached');
     assert.equal(prepared[4].repo.upstreamMetadataSource, 'cached');
     assert.equal(calls.length, 0);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('does not let a recent-sync window hide a known upstream change', () => {
+  const now = Date.now();
+  const state = { repos: { 'forks/mirror': {
+    lastSuccessfulSync: new Date(now - 3600000).toISOString(),
+    upstreamPushedAt: new Date(now - 1800000).toISOString()
+  } } };
+  assert.equal(recentlySyncedReason(repo('mirror'), state, now, 86400000), null);
+  assert.match(recentlySyncedReason(repo('mirror'), { repos: { 'forks/mirror': {
+    lastSuccessfulSync: new Date(now - 3600000).toISOString(),
+    upstreamPushedAt: new Date(now - 7200000).toISOString()
+  } } }, now, 86400000), /successfully synced/);
+});
+
+test('refreshes old upstream metadata and syncs a newly changed upstream despite its activity cooldown', async () => {
+  const originalFetch = global.fetch;
+  const calls = [];
+  const now = Date.now();
+  const state = { repos: { 'forks/mirror': {
+    upstream: 'upstream/source',
+    upstreamPushedAt: new Date(now - 3 * 3600000).toISOString(),
+    upstreamCheckedAt: new Date(now - 2 * 3600000).toISOString(),
+    lastSuccessfulSync: new Date(now - 4 * 3600000).toISOString()
+  } } };
+  global.fetch = async url => {
+    calls.push(new URL(url).pathname);
+    return apiResponse({ parent: { full_name: 'upstream/source', pushed_at: new Date(now - 3600000).toISOString() } });
+  };
+
+  try {
+    const selected = await selectRepos([repo('mirror')], state, now, 1, 1);
+    assert.deepEqual(calls, ['/repos/forks/mirror']);
+    assert.deepEqual(selected.eligible.map(item => item.name), ['mirror']);
+    assert.equal(upstreamAwareSkipReason({ ...repo('mirror'), upstreamPushedAt: new Date(now - 3600000).toISOString() }, state, now), null);
   } finally {
     global.fetch = originalFetch;
   }

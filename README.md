@@ -22,10 +22,11 @@ be removed.
 
 ## Triggers
 
-The workflow runs every two hours and can also be started manually. Scheduled
-runs do not force-reset blocked branches. A manual run can explicitly enable
-`force_blocked_sync`, which discards fork-only commits on branches that GitHub
-cannot merge automatically.
+The workflow runs every two hours and can also be started manually. These forks
+are backup mirrors, so scheduled runs force-reset branches to upstream when
+GitHub reports merge conflicts; fork-only commits are discarded from the synced
+branch. A manual run can opt out with `force_blocked_sync=false`. Other GitHub
+422 validation errors are reported as blocked without resetting.
 
 ## Sync algorithm
 
@@ -37,7 +38,10 @@ default. Manual runs can set `metadata_concurrency`, `sync_concurrency` and
 still processes at most 50 repositories. Concurrency overrides are capped at
 100 to stay below GitHub's concurrent-request limit. Metadata is fetched only
 for the next candidates and a bounded lookahead; deferred forks retain their
-previous state without requiring another API call.
+previous state without requiring another API call. Upstream metadata is reused
+for up to one hour by default (`UPSTREAM_METADATA_MAX_AGE_HOURS` can override
+this when running the script directly), so inactive upstreams are also checked
+regularly rather than cached for days.
 
 API limits are enforced per token, separately for reads and writes: 300 reads
 per minute, 60 writes per minute and 400 writes per hour by default. Manual
@@ -54,9 +58,12 @@ well.
 
 Repositories are selected by their oldest recorded sync attempt, so new or
 untried repositories take priority and repeated failures do not starve other
-forks. Successful syncs are skipped within the configured recent-sync window
-(24 hours by default); older syncs also respect upstream activity and the
-blocked-retry window (168 hours by default).
+forks. By default there is no fixed recent-sync skip window: an unchanged
+upstream is skipped, but a known upstream change is synced even immediately
+after a successful run. Manual runs can set `min_sync_age_hours` to add a
+fixed skip window; a known upstream change still takes priority. Repositories
+blocked by permissions or by a failed forced reset use the blocked-retry
+window (168 hours by default).
 
 Public repositories can have scheduled workflows disabled after 60 days
 without repository activity. An external scheduler can avoid relying on the

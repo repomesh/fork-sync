@@ -36,17 +36,17 @@ name: Sync All Forked Repos (Node.js)
         required: false
         default: '400'
       min_sync_age_hours:
-        description: 'Skip repositories successfully synced within this many hours'
+        description: 'Skip recently synced repositories unless a known upstream change is detected (0 checks upstream)'
         required: false
-        default: '24'
+        default: '0'
       blocked_retry_hours:
-        description: 'Retry repositories blocked by conflicts/custom commits after this many hours'
+        description: 'Retry blocked repositories that could not be reset after this many hours'
         required: false
         default: '168'
       force_blocked_sync:
-        description: 'Reset fork branches to upstream when automatic sync is blocked'
+        description: 'Reset fork branches to upstream on merge conflicts (false disables resets)'
         required: false
-        default: 'false'
+        default: 'true'
 
 concurrency:
   group: sync-forks-${{ github.repository }}
@@ -98,9 +98,9 @@ jobs:
           API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '300' }}
           API_WRITE_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_write_requests_per_minute || '60' }}
           API_WRITE_REQUESTS_PER_HOUR: ${{ github.event.inputs.api_write_requests_per_hour || '400' }}
-          MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
+          MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '0' }}
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
-          FORCE_BLOCKED_SYNC: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_blocked_sync || 'false' }}
+          FORCE_BLOCKED_SYNC: ${{ github.event.inputs.force_blocked_sync || 'true' }}
           REQUEST_ATTEMPTS: '7'
         run: node .github/scripts/sync-forks.js
 
@@ -122,9 +122,9 @@ jobs:
           API_READ_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_read_requests_per_minute || '300' }}
           API_WRITE_REQUESTS_PER_MINUTE: ${{ github.event.inputs.api_write_requests_per_minute || '60' }}
           API_WRITE_REQUESTS_PER_HOUR: ${{ github.event.inputs.api_write_requests_per_hour || '400' }}
-          MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '24' }}
+          MIN_SYNC_AGE_HOURS: ${{ github.event.inputs.min_sync_age_hours || '0' }}
           BLOCKED_RETRY_HOURS: ${{ github.event.inputs.blocked_retry_hours || '168' }}
-          FORCE_BLOCKED_SYNC: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_blocked_sync || 'false' }}
+          FORCE_BLOCKED_SYNC: ${{ github.event.inputs.force_blocked_sync || 'true' }}
         with:
           retries: 6
           script: |

@@ -22,8 +22,9 @@ const apiWriteRequestsPerHour = parseCappedPositiveInteger(process.env.API_WRITE
 const apiMinRemaining = parseNonNegativeNumber(process.env.API_MIN_REMAINING, 100);
 const resultsFile = process.env.SYNC_RESULTS_FILE || path.join(process.env.RUNNER_TEMP || process.cwd(), 'fork-sync-results.json');
 const maxReposPerRun = parsePositiveInteger(process.env.MAX_REPOS_PER_RUN, 50);
-const minSyncAgeHours = parseNonNegativeNumber(process.env.MIN_SYNC_AGE_HOURS, 24);
+const minSyncAgeHours = parseNonNegativeNumber(process.env.MIN_SYNC_AGE_HOURS, 0);
 const minSyncAgeMs = minSyncAgeHours * 60 * 60 * 1000;
+const upstreamMetadataMaxAgeHours = parseNonNegativeNumber(process.env.UPSTREAM_METADATA_MAX_AGE_HOURS, 1);
 const blockedRetryHours = parseNonNegativeNumber(process.env.BLOCKED_RETRY_HOURS, 168);
 const blockedRetryMs = blockedRetryHours * 60 * 60 * 1000;
 const forceBlockedSync = parseBoolean(process.env.FORCE_BLOCKED_SYNC, true);
@@ -427,14 +428,20 @@ function formatAge(ms) {
   return `${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
-function recentlySyncedReason(repo, syncState, now) {
+function recentlySyncedReason(repo, syncState, now, windowMs = minSyncAgeMs) {
   const lastSync = lastSuccessfulSyncTime(syncState, repo.nameWithOwner);
-  if (lastSync === null || minSyncAgeMs === 0) {
+  if (lastSync === null || windowMs === 0) {
+    return null;
+  }
+
+  const entry = repoState(syncState, repo.nameWithOwner);
+  const upstreamTime = parseTime(repo.upstreamPushedAt || entry.upstreamPushedAt);
+  if (upstreamTime !== null && upstreamTime > lastSync) {
     return null;
   }
 
   const age = now - lastSync;
-  if (age >= 0 && age < minSyncAgeMs) {
+  if (age >= 0 && age < windowMs) {
     return `Skipped - successfully synced ${formatAge(age)} ago`;
   }
 
@@ -473,7 +480,7 @@ function cachedUpstreamMetadata(entry, now) {
     return null;
   }
 
-  const refreshMs = upstreamActivityCooldownHours({ upstreamPushedAt }, now) * 60 * 60 * 1000;
+  const refreshMs = Math.min(upstreamMetadataMaxAgeHours, upstreamActivityCooldownHours({ upstreamPushedAt }, now)) * 60 * 60 * 1000;
   if (now - checkedTime >= refreshMs) {
     return null;
   }
@@ -646,6 +653,9 @@ function upstreamAwareSkipReason(repo, syncState, now) {
   if (upstreamTime !== null && upstreamTime <= lastSync) {
     return 'Skipped - upstream has not changed since last successful sync';
   }
+  if (upstreamTime !== null) {
+    return null;
+  }
 
   const cooldownHours = Math.max(minSyncAgeHours, upstreamActivityCooldownHours(repo, now));
   const cooldownMs = cooldownHours * 60 * 60 * 1000;
@@ -739,6 +749,21 @@ function apiErrorMessage(error, fallback) {
 function forbiddenSyncMessage(error) {
   const detail = apiErrorMessage(error, 'insufficient permissions');
   return String(detail).toLowerCase().includes('forbidden') ? detail : `Forbidden - ${detail}`;
+}
+
+function syncConflict(error) {
+  if (!(error instanceof GitHubApiError)) {
+    return false;
+  }
+  if (error.status === 409) {
+    return true;
+  }
+
+  const details = [apiErrorMessage(error, '')];
+  if (Array.isArray(error.response?.errors)) {
+    details.push(...error.response.errors.map(item => typeof item === 'string' ? item : item?.message || item?.code || ''));
+  }
+  return error.status === 422 && /merge conflict|not fast[- ]forward|non[- ]fast[- ]forward|unrelated histor|no common ancestor|divergen/i.test(details.join(' '));
 }
 
 function shouldUseBlockedRetryWindow(message) {
@@ -906,7 +931,7 @@ async function syncRepositories(repos, { concurrency = syncConcurrency, delayMs 
   });
 }
 
-async function syncRepo(repoFullName, branch = 'main', upstreamName = '', upstreamBranch = branch) {
+async function syncRepo(repoFullName, branch = 'main', upstreamName = '', upstreamBranch = branch, force = forceBlockedSync) {
   const [owner, repo] = repoFullName.split('/');
 
   try {
@@ -926,7 +951,7 @@ async function syncRepo(repoFullName, branch = 'main', upstreamName = '', upstre
 
     if (error instanceof GitHubApiError) {
       if (error.status === 409) {
-        if (forceBlockedSync) {
+        if (force) {
           try {
             const reset = await resetForkBranchToUpstream(repoFullName, branch, upstreamName, upstreamBranch);
             if (reset) {
@@ -942,7 +967,7 @@ async function syncRepo(repoFullName, branch = 'main', upstreamName = '', upstre
         status = 'blocked';
         message = `Blocked - ${apiErrorMessage(error, 'merge conflict with upstream')}`;
       } else if (error.status === 422) {
-        if (forceBlockedSync) {
+        if (force && syncConflict(error)) {
           try {
             const reset = await resetForkBranchToUpstream(repoFullName, branch, upstreamName, upstreamBranch);
             if (reset) {
@@ -1106,9 +1131,12 @@ module.exports = {
   parseNonNegativeNumber,
   parsePositiveInteger,
   prepareRepos,
+  recentlySyncedReason,
   requestGitHub,
   responseErrorMessage,
   selectRepos,
   shouldRetry,
-  syncRepositories
+  syncRepo,
+  syncRepositories,
+  upstreamAwareSkipReason
 };
